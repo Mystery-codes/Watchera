@@ -335,6 +335,19 @@ export function MoviePlayer({
             ? directUrlsRef.current[currentIndex + 1]
             : undefined;
 
+          const hostOf = (url: string) => {
+            try {
+              return new URL(url, window.location.origin).hostname;
+            } catch {
+              return "unknown";
+            }
+          };
+          console.warn("Playback source failed", {
+            host: hostOf(video.currentSrc || videoSrc),
+            code: video.error?.code,
+            nextHost: nextUrl ? hostOf(nextUrl) : undefined,
+          });
+
           if (nextUrl) {
             console.warn("Direct stream quality failed; trying next quality");
             setError(null);

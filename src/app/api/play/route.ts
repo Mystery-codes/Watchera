@@ -140,7 +140,7 @@ export async function GET(request: NextRequest) {
         const proxyUrl = new URL("/api/stream/streaming-proxy", API_URL);
         proxyUrl.searchParams.set("url", url);
         proxyUrl.searchParams.set("token", STREAM_TOKEN);
-        const upstream = await fetch(proxyUrl, {
+        let upstream = await fetch(proxyUrl, {
           headers: range ? { Range: range } : undefined,
           signal: request.signal,
           cache: "no-store",
@@ -161,7 +161,24 @@ export async function GET(request: NextRequest) {
             error: safeError || undefined,
           });
           await upstream.body?.cancel();
-          continue;
+          // If the proxy service is unavailable, try the provider's signed
+          // media URL from this server. This avoids exposing an error document
+          // to the browser's cross-origin media loader.
+          upstream = await fetch(url, {
+            headers: range ? { Range: range } : undefined,
+            signal: request.signal,
+            cache: "no-store",
+            redirect: "follow",
+          });
+          if (!upstream.ok && upstream.status !== 206) {
+            console.warn("[/api/play] Direct media origin rejected", {
+              host,
+              status: upstream.status,
+              contentType: upstream.headers.get("content-type")?.toLowerCase() ?? "",
+            });
+            await upstream.body?.cancel();
+            continue;
+          }
         }
         if (
           upstreamType.startsWith("text/") ||
