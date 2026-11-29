@@ -135,42 +135,47 @@ export async function GET(request: NextRequest) {
         const proxyUrl = new URL("/api/stream/streaming-proxy", API_URL);
         proxyUrl.searchParams.set("url", url);
         if (STREAM_TOKEN) proxyUrl.searchParams.set("token", STREAM_TOKEN);
-        const useProviderProxy = Boolean(STREAM_TOKEN);
-        let upstream = await fetch(useProviderProxy ? proxyUrl : url, {
+        // Try the signed media URL without the PlexHD streaming token first.
+        let upstream = await fetch(url, {
           headers: range ? { Range: range } : undefined,
           signal: request.signal,
           cache: "no-store",
           redirect: "follow",
         });
-        const upstreamType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
+        let upstreamType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
         const inferredType = mediaTypeForUrl(url);
-        if (!upstream.ok && upstream.status !== 206) {
-          const errorBody = await upstream.clone().text().catch(() => "");
-          const safeError = errorBody
-            .replace(/https?:\/\/\S+/gi, "[url]")
-            .replace(/([?&](?:token|key|signature|policy)=)[^&\s]+/gi, "$1[redacted]")
-            .slice(0, 500);
-          console.warn(useProviderProxy ? "[/api/play] Upstream stream rejected" : "[/api/play] Direct media origin rejected", {
+        const isNonMedia = (contentType: string) =>
+          contentType.startsWith("text/") ||
+          contentType.includes("application/json") ||
+          contentType.includes("application/xml") ||
+          contentType.includes("text/xml");
+        const directRejected = (!upstream.ok && upstream.status !== 206) || isNonMedia(upstreamType);
+        if (directRejected) {
+          console.warn("[/api/play] Direct media origin rejected", {
             host,
             status: upstream.status,
             contentType: upstreamType,
-            error: safeError || undefined,
           });
           await upstream.body?.cancel();
-          if (useProviderProxy) {
-            // The proxy service may be unavailable while the signed media URL
-            // remains usable, so try the provider URL directly as a fallback.
-            upstream = await fetch(url, {
+          if (STREAM_TOKEN) {
+            upstream = await fetch(proxyUrl, {
               headers: range ? { Range: range } : undefined,
               signal: request.signal,
               cache: "no-store",
               redirect: "follow",
             });
-            if (!upstream.ok && upstream.status !== 206) {
-              console.warn("[/api/play] Direct media origin rejected", {
+            upstreamType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
+            if ((!upstream.ok && upstream.status !== 206) || isNonMedia(upstreamType)) {
+              const errorBody = await upstream.clone().text().catch(() => "");
+              const safeError = errorBody
+                .replace(/https?:\/\/\S+/gi, "[url]")
+                .replace(/([?&](?:token|key|signature|policy)=)[^&\s]+/gi, "$1[redacted]")
+                .slice(0, 500);
+              console.warn("[/api/play] Upstream stream rejected", {
                 host,
                 status: upstream.status,
-                contentType: upstream.headers.get("content-type")?.toLowerCase() ?? "",
+                contentType: upstreamType,
+                error: safeError || undefined,
               });
               await upstream.body?.cancel();
               continue;
@@ -179,12 +184,7 @@ export async function GET(request: NextRequest) {
             continue;
           }
         }
-        if (
-          upstreamType.startsWith("text/") ||
-          upstreamType.includes("application/json") ||
-          upstreamType.includes("application/xml") ||
-          upstreamType.includes("text/xml")
-        ) {
+        if (isNonMedia(upstreamType)) {
           console.warn("[/api/play] Upstream returned a non-media response", { host, contentType: upstreamType });
           await upstream.body?.cancel();
           continue;
