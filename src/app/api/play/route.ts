@@ -119,11 +119,6 @@ export async function GET(request: NextRequest) {
   console.log("[/api/play] Best stream:", best.quality, best.url.substring(0, 80) + "...");
 
   if (streamMode) {
-    if (!STREAM_TOKEN) {
-      console.error("[/api/play] PLEXHD_STREAM_TOKEN is missing");
-      return NextResponse.json({ error: "Stream proxy token is not configured" }, { status: 502 });
-    }
-
     const requestedUrl = request.nextUrl.searchParams.get("url");
     const streamUrls = requestedUrl
       ? directUrls.filter((url) => url === requestedUrl)
@@ -139,8 +134,9 @@ export async function GET(request: NextRequest) {
         const range = request.headers.get("range");
         const proxyUrl = new URL("/api/stream/streaming-proxy", API_URL);
         proxyUrl.searchParams.set("url", url);
-        proxyUrl.searchParams.set("token", STREAM_TOKEN);
-        let upstream = await fetch(proxyUrl, {
+        if (STREAM_TOKEN) proxyUrl.searchParams.set("token", STREAM_TOKEN);
+        const useProviderProxy = Boolean(STREAM_TOKEN);
+        let upstream = await fetch(useProviderProxy ? proxyUrl : url, {
           headers: range ? { Range: range } : undefined,
           signal: request.signal,
           cache: "no-store",
@@ -154,29 +150,32 @@ export async function GET(request: NextRequest) {
             .replace(/https?:\/\/\S+/gi, "[url]")
             .replace(/([?&](?:token|key|signature|policy)=)[^&\s]+/gi, "$1[redacted]")
             .slice(0, 500);
-          console.warn("[/api/play] Upstream stream rejected", {
+          console.warn(useProviderProxy ? "[/api/play] Upstream stream rejected" : "[/api/play] Direct media origin rejected", {
             host,
             status: upstream.status,
             contentType: upstreamType,
             error: safeError || undefined,
           });
           await upstream.body?.cancel();
-          // If the proxy service is unavailable, try the provider's signed
-          // media URL from this server. This avoids exposing an error document
-          // to the browser's cross-origin media loader.
-          upstream = await fetch(url, {
-            headers: range ? { Range: range } : undefined,
-            signal: request.signal,
-            cache: "no-store",
-            redirect: "follow",
-          });
-          if (!upstream.ok && upstream.status !== 206) {
-            console.warn("[/api/play] Direct media origin rejected", {
-              host,
-              status: upstream.status,
-              contentType: upstream.headers.get("content-type")?.toLowerCase() ?? "",
+          if (useProviderProxy) {
+            // The proxy service may be unavailable while the signed media URL
+            // remains usable, so try the provider URL directly as a fallback.
+            upstream = await fetch(url, {
+              headers: range ? { Range: range } : undefined,
+              signal: request.signal,
+              cache: "no-store",
+              redirect: "follow",
             });
-            await upstream.body?.cancel();
+            if (!upstream.ok && upstream.status !== 206) {
+              console.warn("[/api/play] Direct media origin rejected", {
+                host,
+                status: upstream.status,
+                contentType: upstream.headers.get("content-type")?.toLowerCase() ?? "",
+              });
+              await upstream.body?.cancel();
+              continue;
+            }
+          } else {
             continue;
           }
         }
