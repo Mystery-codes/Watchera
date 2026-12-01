@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { fetchVidSource } from "@/lib/plexhd";
 
 const API_URL = process.env.PLEXHD_API_URL ?? "https://streamapinuxt.hdplexv.workers.dev";
-const STREAM_TOKEN = process.env.PLEXHD_STREAM_TOKEN ?? "";
 
 function mediaTypeForUrl(url: string): string | null {
   const pathname = new URL(url).pathname.toLowerCase();
@@ -24,19 +23,12 @@ function sniffMediaType(bytes: Uint8Array): string | null {
 
 function sameCaptionResource(left: string, right: string): boolean {
   try {
-    const a = new URL(left);
-    const b = new URL(right);
-    return a.origin === b.origin && a.pathname === b.pathname;
+    const requested = new URL(left);
+    const available = new URL(right);
+    return requested.origin === available.origin && requested.pathname === available.pathname;
   } catch {
     return false;
   }
-}
-
-function toWebVtt(text: string): string {
-  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
-  if (/^WEBVTT(?:\s|$)/i.test(normalized)) return `${normalized}\n`;
-  const cues = normalized.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
-  return `WEBVTT\n\n${cues}\n`;
 }
 
 export async function GET(request: NextRequest) {
@@ -46,6 +38,7 @@ export async function GET(request: NextRequest) {
   }
 
   const streamMode = request.nextUrl.searchParams.get("stream") === "1";
+  const redirectMode = request.nextUrl.searchParams.get("redirect") === "1";
   const vttMode = request.nextUrl.searchParams.get("vtt") === "1";
   const captionUrl = request.nextUrl.searchParams.get("caption");
   const type = Number(request.nextUrl.searchParams.get("type") ?? "1");
@@ -65,8 +58,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Caption not found" }, { status: 404 });
     }
     try {
-      // Caption URLs are signed and can change between the initial source lookup
-      // and this request. Match the trusted resource path, then use its fresh URL.
       const upstream = await fetch(caption.url, {
         signal: request.signal,
         cache: "no-store",
@@ -74,7 +65,7 @@ export async function GET(request: NextRequest) {
       if (!upstream.ok) {
         return NextResponse.json({ error: "Could not fetch caption" }, { status: upstream.status });
       }
-      const text = toWebVtt(await upstream.text());
+      const text = await upstream.text();
       return new Response(text, {
         status: 200,
         headers: {
@@ -128,63 +119,41 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Stream URL is not available for this title" }, { status: 403 });
     }
 
+    if (redirectMode) {
+      const proxyUrl = new URL("/api/stream/streaming-proxy", API_URL);
+      proxyUrl.searchParams.set("url", streamUrls[0]);
+      return NextResponse.redirect(proxyUrl, 302);
+    }
+
     for (const url of streamUrls) {
       const host = new URL(url).host;
       try {
         const range = request.headers.get("range");
         const proxyUrl = new URL("/api/stream/streaming-proxy", API_URL);
         proxyUrl.searchParams.set("url", url);
-        if (STREAM_TOKEN) proxyUrl.searchParams.set("token", STREAM_TOKEN);
-        // Try the signed media URL without the PlexHD streaming token first.
-        let upstream = await fetch(url, {
+        const upstream = await fetch(proxyUrl, {
           headers: range ? { Range: range } : undefined,
           signal: request.signal,
           cache: "no-store",
           redirect: "follow",
         });
-        let upstreamType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
+        const upstreamType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
         const inferredType = mediaTypeForUrl(url);
-        const isNonMedia = (contentType: string) =>
-          contentType.startsWith("text/") ||
-          contentType.includes("application/json") ||
-          contentType.includes("application/xml") ||
-          contentType.includes("text/xml");
-        const directRejected = (!upstream.ok && upstream.status !== 206) || isNonMedia(upstreamType);
-        if (directRejected) {
-          console.warn("[/api/play] Direct media origin rejected", {
+        if (!upstream.ok && upstream.status !== 206) {
+          console.warn("[/api/play] Upstream stream rejected", {
             host,
             status: upstream.status,
             contentType: upstreamType,
           });
           await upstream.body?.cancel();
-          if (STREAM_TOKEN) {
-            upstream = await fetch(proxyUrl, {
-              headers: range ? { Range: range } : undefined,
-              signal: request.signal,
-              cache: "no-store",
-              redirect: "follow",
-            });
-            upstreamType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
-            if ((!upstream.ok && upstream.status !== 206) || isNonMedia(upstreamType)) {
-              const errorBody = await upstream.clone().text().catch(() => "");
-              const safeError = errorBody
-                .replace(/https?:\/\/\S+/gi, "[url]")
-                .replace(/([?&](?:token|key|signature|policy)=)[^&\s]+/gi, "$1[redacted]")
-                .slice(0, 500);
-              console.warn("[/api/play] Upstream stream rejected", {
-                host,
-                status: upstream.status,
-                contentType: upstreamType,
-                error: safeError || undefined,
-              });
-              await upstream.body?.cancel();
-              continue;
-            }
-          } else {
-            continue;
-          }
+          continue;
         }
-        if (isNonMedia(upstreamType)) {
+        if (
+          upstreamType.startsWith("text/") ||
+          upstreamType.includes("application/json") ||
+          upstreamType.includes("application/xml") ||
+          upstreamType.includes("text/xml")
+        ) {
           console.warn("[/api/play] Upstream returned a non-media response", { host, contentType: upstreamType });
           await upstream.body?.cancel();
           continue;
@@ -198,16 +167,16 @@ export async function GET(request: NextRequest) {
           if (!first.done && first.value) {
             sniffedType = sniffMediaType(first.value);
             let pendingFirstChunk = true;
-            body = new ReadableStream({
+            body = new ReadableStream<Uint8Array>({
               async pull(controller) {
                 if (pendingFirstChunk) {
                   pendingFirstChunk = false;
-                  controller.enqueue(Uint8Array.from(first.value!));
+                  controller.enqueue(first.value!);
                   return;
                 }
                 const next = await reader.read();
                 if (next.done) controller.close();
-                else controller.enqueue(Uint8Array.from(next.value));
+                else controller.enqueue(next.value);
               },
               cancel(reason) {
                 return reader.cancel(reason);
@@ -244,19 +213,13 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Could not open video stream" }, { status: 502 });
   }
 
-  const streamParams = new URLSearchParams({
-    detailPath,
-    type: String(type),
-    sea: String(sea),
-    eps: String(eps),
-    stream: "1",
-  });
-  const streamUrl = `${request.nextUrl.pathname}?${streamParams.toString()}`;
+  const streamUrl = new URL("/api/stream/streaming-proxy", API_URL);
+  streamUrl.searchParams.set("url", bestUrl);
 
   return NextResponse.json({
     directUrl: directUrls[0],
     directUrls,
-    streamUrl,
+    streamUrl: streamUrl.toString(),
     quality: best.quality,
     captions: source.captions,
   });

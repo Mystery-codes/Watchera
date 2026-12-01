@@ -163,18 +163,17 @@ export function MoviePlayer({
 
         if (!cancelled && (data.directUrls?.length || data.directUrl || data.streamUrl)) {
           if (data.captions) setCaptions(data.captions);
-          const directUrls = (data.directUrls?.length ? data.directUrls : [data.directUrl])
-            .filter(Boolean);
-          const proxyUrl = data.streamUrl
-            ? new URL(data.streamUrl, window.location.origin).href
+          const directUrls: string[] = (data.directUrls?.length ? data.directUrls : [data.directUrl])
+            .filter((url: unknown): url is string => typeof url === "string" && url.length > 0);
+          const streamUrl = data.streamUrl
+            ? new URL(data.streamUrl)
             : null;
-          // Try signed provider URLs directly first. The provider's proxy can be
-          // unavailable from a deployed server; keep it as a fallback for hosts
-          // that reject browser media requests. HLS stays direct because its
-          // segment URLs belong to the provider host.
-          const useProxyFallback = Boolean(proxyUrl && !directUrls.some(isHlsUrl));
-          directUrlsRef.current = useProxyFallback && proxyUrl
-            ? [...directUrls, proxyUrl]
+          const upstreamProxyUrl = streamUrl?.href ?? null;
+          // Use the upstream proxy directly so Vercel handles only source lookup.
+          // HLS manifests stay direct because their segment URLs belong to the host.
+          const useUpstreamProxyFirst = Boolean(upstreamProxyUrl && !directUrls.some(isHlsUrl));
+          directUrlsRef.current = useUpstreamProxyFirst && upstreamProxyUrl
+            ? [upstreamProxyUrl, ...directUrls.filter((url) => url !== upstreamProxyUrl)]
             : directUrls;
           setVideoSrc(directUrlsRef.current[0]);
         }
@@ -335,21 +334,8 @@ export function MoviePlayer({
             ? directUrlsRef.current[currentIndex + 1]
             : undefined;
 
-          const hostOf = (url: string) => {
-            try {
-              return new URL(url, window.location.origin).hostname;
-            } catch {
-              return "unknown";
-            }
-          };
-          console.warn("Playback source failed", {
-            host: hostOf(video.currentSrc || videoSrc),
-            code: video.error?.code,
-            nextHost: nextUrl ? hostOf(nextUrl) : undefined,
-          });
-
           if (nextUrl) {
-            console.warn("Direct stream quality failed; trying next quality");
+            console.warn("Stream source failed; trying next source");
             setError(null);
             setVideoSrc(nextUrl);
             return;

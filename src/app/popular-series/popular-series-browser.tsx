@@ -280,7 +280,7 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
                   src={
                     offlineBlob
                       ? URL.createObjectURL(offlineBlob)
-                      : `/api/play?detailPath=${encodeURIComponent(selectedSeries.detailPath ?? String(selectedSeries.id))}&type=${encodeURIComponent(selectedSeries.subjectType ?? 2)}${isSeries ? `&sea=${encodeURIComponent(season)}&eps=${encodeURIComponent(episode)}` : ""}`
+                      : `/api/play?detailPath=${encodeURIComponent(selectedSeries.detailPath ?? String(selectedSeries.id))}&type=${encodeURIComponent(selectedSeries.subjectType ?? 2)}${isSeries ? `&sea=${encodeURIComponent(season)}&eps=${encodeURIComponent(episode)}` : ""}&stream=1&redirect=1`
                   }
                 />
               </div>

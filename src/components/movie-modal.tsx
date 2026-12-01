@@ -436,8 +436,8 @@ export function MovieModal({
           {!streamEnabled && (
             <p className="rounded-md border border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
               Playback is disabled — set{" "}
-              <code>PLEXHD_STREAM_TOKEN</code> in your environment to enable
-              streaming.
+              <code>NEXT_PUBLIC_STREAM_ENABLED=true</code> in your environment
+              to enable streaming.
             </p>
           )}
 
