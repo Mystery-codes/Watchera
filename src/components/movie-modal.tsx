@@ -11,6 +11,7 @@ import { SeasonEpisodePicker } from "@/components/season-episode-picker";
 import { AuthDialog } from "@/components/auth-dialog";
 import { useDownloadQueue } from "@/components/download-queue-provider";
 import { createClient } from "@/lib/supabase/client";
+import { fetchDirectVideoDownload } from "@/lib/direct-download";
 import {
   deleteDownloadedVideo,
   getDownloadedVideo,
@@ -196,17 +197,16 @@ export function MovieModal({
       setAuthOpen(true);
       return;
     }
-    const downloadUrl = `/api/play?detailPath=${encodeURIComponent(playId)}&type=${encodeURIComponent(displayMovie.subjectType ?? movie.subjectType ?? 1)}&sea=${encodeURIComponent(isSeries ? season : 0)}&eps=${encodeURIComponent(isSeries ? episode : 0)}&stream=1`;
-
     setDownloading(true);
     setDownloadProgress(null);
 
     try {
-      const response = await fetch(downloadUrl);
-      if (!response.ok) {
-        const message = await response.text().catch(() => response.statusText);
-        throw new Error(`Download failed: ${response.status} ${message}`);
-      }
+      const response = await fetchDirectVideoDownload(
+        playId,
+        displayMovie.subjectType ?? movie.subjectType ?? 1,
+        isSeries ? season : 0,
+        isSeries ? episode : 0
+      );
 
       const contentLength = Number(response.headers.get("Content-Length")) || 0;
       const reader = response.body?.getReader();

@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Download, RotateCcw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { fetchDirectVideoDownload } from "@/lib/direct-download";
 import {
   deleteOfflineQueueItem,
   deleteDownloadedVideo,
@@ -107,12 +108,13 @@ export function DownloadQueueProvider({ children }: { children: React.ReactNode 
       await saveOfflineQueueItem(activeItem);
       commitItem(activeItem);
 
-      const url = `/api/play?detailPath=${encodeURIComponent(item.detailPath)}&type=${encodeURIComponent(String(item.type))}&sea=${encodeURIComponent(String(item.sea))}&eps=${encodeURIComponent(String(item.eps))}&stream=1`;
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) {
-        const message = await response.text().catch(() => response.statusText);
-        throw new Error(`Download failed: ${response.status} ${message}`);
-      }
+      const response = await fetchDirectVideoDownload(
+        item.detailPath,
+        item.type,
+        item.sea,
+        item.eps,
+        controller.signal
+      );
 
       const contentLength = Number(response.headers.get("Content-Length")) || 0;
       const reader = response.body?.getReader();
