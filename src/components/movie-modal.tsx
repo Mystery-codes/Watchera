@@ -285,16 +285,16 @@ export function MovieModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/80 p-4 sm:p-8"
+      className="fixed inset-0 z-50 overflow-y-auto bg-[#08090b] text-white"
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-3xl overflow-hidden rounded-lg bg-card text-card-foreground shadow-2xl"
+        className="relative mx-auto min-h-screen w-full max-w-[1440px] overflow-hidden bg-[#08090b] text-white"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           onClick={onClose}
-          className="absolute top-3 right-3 z-10 grid size-8 place-items-center rounded-full bg-black/60 text-white hover:bg-black"
+          className="absolute right-5 top-[calc(100vh+1rem)] z-[60] grid size-10 place-items-center rounded-full border border-white/15 bg-black/70 text-white hover:bg-black sm:right-8"
           aria-label="Close"
         >
           <X className="size-4" />
@@ -324,8 +324,9 @@ export function MovieModal({
           </div>
         )}
 
-        <div className="space-y-4 p-6">
-          <h1 className="text-3xl font-extrabold">{displayMovie.title ?? movie.title}</h1>
+        <div className="mx-auto grid max-w-6xl gap-8 px-5 py-8 lg:grid-cols-[minmax(0,1fr)_340px] lg:px-10">
+          <section className="space-y-5">
+          <h1 className="text-3xl font-bold">{displayMovie.title ?? movie.title}</h1>
           <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
             <span className="font-semibold text-green-500">98% Match</span>
             <span>{displayMovie.year ?? movie.year}</span>
@@ -458,6 +459,11 @@ export function MovieModal({
               </Badge>
             ))}
           </div>
+          </section>
+          <aside className="space-y-4 rounded-xl border border-white/10 bg-white/[0.03] p-5">
+            <h2 className="text-lg font-semibold">About this title</h2>
+            <p className="text-sm leading-6 text-zinc-400">{displayMovie.description || "No description available."}</p>
+          </aside>
         </div>
       </div>
 
