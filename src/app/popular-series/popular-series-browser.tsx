@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, Trash2 } from "lucide-react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { Navbar } from "@/components/navbar";
 import { Footer } from "@/components/footer";
 import { MovieCard } from "@/components/movie-card";
@@ -13,6 +14,7 @@ import { AuthDialog } from "@/components/auth-dialog";
 import { useDownloadQueue } from "@/components/download-queue-provider";
 import { createClient } from "@/lib/supabase/client";
 import { fetchDirectVideoDownload } from "@/lib/direct-download";
+import { formatDownloadedBytes } from "@/lib/download-format";
 import {
   deleteDownloadedVideo,
   getDownloadedVideo,
@@ -29,14 +31,17 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
     { season: number; episodes: number }[]
   >([]);
   const [seasonsLoading, setSeasonsLoading] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  const [downloadedBytes, setDownloadedBytes] = useState(0);
+  const downloadStatusLabel = downloadProgress === null
+    ? `Downloading · ${formatDownloadedBytes(downloadedBytes)}`
+    : `${downloadProgress}%`;
   const [offlineRecord, setOfflineRecord] = useState<OfflineDownloadMeta | null>(null);
   const [offlineBlob, setOfflineBlob] = useState<Blob | null>(null);
   const [isSignedIn, setIsSignedIn] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
-  const playbackPromptedRef = useRef(false);
+  const router = useRouter();
   const { ready: queueReady, enqueue } = useDownloadQueue();
 
   const isSeries = Number(selectedSeries?.subjectType) === 2;
@@ -59,20 +64,6 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
     });
     return () => subscription.subscription.unsubscribe();
   }, []);
-
-  useEffect(() => {
-    playbackPromptedRef.current = false;
-  }, [selectedSeries, season, episode]);
-
-  function requireSignInForPlayback(video: HTMLVideoElement) {
-    if (isSignedIn || offlineBlob || video.currentTime < 180) return false;
-    video.pause();
-    if (!playbackPromptedRef.current) {
-      playbackPromptedRef.current = true;
-      setAuthOpen(true);
-    }
-    return true;
-  }
 
   useEffect(() => {
     if (!selectedSeries || !playId) return;
@@ -108,7 +99,6 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
     setSelectedSeries(m);
     setSeason(1);
     setEpisode(1);
-    setIsPlaying(true);
     if (m.subjectType === 2 && m.subjectId) {
       setSeasonsLoading(true);
       setSeasonsList([]);
@@ -136,6 +126,19 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
     }
   }
 
+  function playSelectedSeries() {
+    if (!selectedSeries) return;
+    const params = new URLSearchParams({
+      detailPath: playId,
+      type: String(selectedSeries.subjectType ?? 2),
+      sea: String(isSeries ? season : 0),
+      eps: String(isSeries ? episode : 0),
+      title: selectedSeries.title,
+    });
+    setSelectedSeries(null);
+    router.push(`/watch?${params.toString()}`);
+  }
+
   async function handleDownloadToDevice() {
     if (!selectedSeries) return;
     if (!isSignedIn) {
@@ -144,6 +147,7 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
     }
     setDownloading(true);
     setDownloadProgress(null);
+    setDownloadedBytes(0);
 
     try {
       const response = await fetchDirectVideoDownload(
@@ -161,6 +165,7 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
 
       const chunks: Uint8Array[] = [];
       let received = 0;
+      let lastReportedBytes = 0;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -169,8 +174,12 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
         received += value.length;
         if (contentLength > 0) {
           setDownloadProgress(Math.round((received / contentLength) * 100));
+        } else if (received - lastReportedBytes >= 256 * 1024) {
+          lastReportedBytes = received;
+          setDownloadedBytes(received);
         }
       }
+      setDownloadedBytes(received);
 
       const blob = new Blob(chunks as BlobPart[], { type: "video/mp4" });
       const url = URL.createObjectURL(blob);
@@ -244,58 +253,33 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
       {selectedSeries && (
         <div
           className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/80 p-4 sm:p-8"
-          onClick={() => {
-            setIsPlaying(false);
-            setSelectedSeries(null);
-          }}
+          onClick={() => setSelectedSeries(null)}
         >
           <div
             className="relative w-full max-w-3xl overflow-hidden rounded-lg bg-card text-card-foreground shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <button
-              onClick={() => {
-                setIsPlaying(false);
-                setSelectedSeries(null);
-              }}
+              onClick={() => setSelectedSeries(null)}
               className="absolute top-3 right-3 z-10 grid size-8 place-items-center rounded-full bg-black/60 text-white hover:bg-black"
               aria-label="Close"
             >
               ✕
             </button>
 
-            {isPlaying && (selectedSeries.detailPath || offlineBlob) ? (
-              <div className="overflow-hidden rounded-lg bg-black">
-                <video
-                  controls
-                  autoPlay
-                  playsInline
-                  className="aspect-video w-full bg-black"
-                  onTimeUpdate={(event) => requireSignInForPlayback(event.currentTarget)}
-                  onPlay={(event) => requireSignInForPlayback(event.currentTarget)}
-                  onSeeking={(event) => {
-                    const video = event.currentTarget;
-                    if (requireSignInForPlayback(video)) video.currentTime = 180;
-                  }}
-                  src={
-                    offlineBlob
-                      ? URL.createObjectURL(offlineBlob)
-                      : `/api/play?detailPath=${encodeURIComponent(selectedSeries.detailPath ?? String(selectedSeries.id))}&type=${encodeURIComponent(selectedSeries.subjectType ?? 2)}${isSeries ? `&sea=${encodeURIComponent(season)}&eps=${encodeURIComponent(episode)}` : ""}&stream=1&redirect=1`
-                  }
-                />
-              </div>
-            ) : (
-              <div className="relative aspect-video w-full">
-                <Image
-                  src={selectedSeries.banner}
-                  alt={selectedSeries.title}
-                  fill
-                  className="object-cover"
-                  priority
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-card to-transparent" />
-              </div>
-            )}
+            <div className="relative aspect-video w-full bg-black">
+              <Image
+                src={selectedSeries.banner}
+                alt={selectedSeries.title}
+                fill
+                className="object-cover"
+                priority
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-transparent" />
+              <Button onClick={playSelectedSeries} className="absolute bottom-5 left-5 z-10">
+                â–¶ Play
+              </Button>
+            </div>
 
             <div className="space-y-4 p-6">
               <h1 className="text-3xl font-extrabold">{selectedSeries.title}</h1>
@@ -319,7 +303,7 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
               )}
 
               <div className="flex flex-wrap items-center gap-3">
-                <Button onClick={() => setIsPlaying(true)}>
+                <Button onClick={playSelectedSeries}>
                   ▶ Play
                 </Button>
                 <Button
@@ -329,7 +313,7 @@ export default function PopularSeriesBrowser({ initialSeries }: { initialSeries:
                   className="flex items-center gap-2 border border-primary/40 hover:border-primary hover:bg-primary/10"
                 >
                   <Download className="size-4" />
-                  <span>{downloading ? `${downloadProgress ?? 0}%` : "Download to device"}</span>
+                  <span>{downloading ? downloadStatusLabel : "Download to device"}</span>
                 </Button>
                 {offlineRecord ? (
                   <Button

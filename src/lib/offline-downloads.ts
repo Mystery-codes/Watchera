@@ -23,6 +23,7 @@ export type OfflineQueueItem = {
   createdAt: number;
   status: OfflineQueueStatus;
   progress: number | null;
+  receivedBytes?: number;
   error?: string;
 };
 

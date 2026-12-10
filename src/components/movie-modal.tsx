@@ -2,16 +2,17 @@
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { Check, Play, Plus, ThumbsUp, X, Download, Trash2 } from "lucide-react";
 import type { Movie } from "@/lib/movies";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { MoviePlayer } from "@/components/movie-player";
 import { SeasonEpisodePicker } from "@/components/season-episode-picker";
 import { AuthDialog } from "@/components/auth-dialog";
 import { useDownloadQueue } from "@/components/download-queue-provider";
 import { createClient } from "@/lib/supabase/client";
 import { fetchDirectVideoDownload } from "@/lib/direct-download";
+import { formatDownloadedBytes } from "@/lib/download-format";
 import {
   deleteDownloadedVideo,
   getDownloadedVideo,
@@ -29,6 +30,7 @@ export function MovieModal({
   onClose: () => void;
   onDownloadChange?: () => void | Promise<void>;
 }) {
+  const router = useRouter();
   const [season, setSeason] = useState(1);
   const [episode, setEpisode] = useState(1);
   const [seasonsList, setSeasonsList] = useState<
@@ -50,6 +52,10 @@ export function MovieModal({
   }>({});
   const [downloading, setDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  const [downloadedBytes, setDownloadedBytes] = useState(0);
+  const downloadStatusLabel = downloadProgress === null
+    ? `Downloading · ${formatDownloadedBytes(downloadedBytes)}`
+    : `${downloadProgress}%`;
   const [offlineRecord, setOfflineRecord] = useState<OfflineDownloadMeta | null>(null);
   const [offlineBlob, setOfflineBlob] = useState<Blob | null>(null);
   const [isSignedIn, setIsSignedIn] = useState(false);
@@ -73,6 +79,19 @@ export function MovieModal({
     eps: isSeries ? episode : 0,
   });
   const queueItem = queueItems.find((item) => item.key === offlineKey);
+
+  function handlePlay() {
+    if (!movie || (!streamEnabled && !offlineBlob)) return;
+    const params = new URLSearchParams({
+      detailPath: playId,
+      type: String(displayMovie.subjectType ?? movie.subjectType ?? 1),
+      sea: String(isSeries ? season : 0),
+      eps: String(isSeries ? episode : 0),
+      title: displayMovie.title ?? movie.title,
+    });
+    onClose();
+    router.push(`/watch?${params.toString()}`);
+  }
 
   useEffect(() => {
     const supabase = createClient();
@@ -199,6 +218,7 @@ export function MovieModal({
     }
     setDownloading(true);
     setDownloadProgress(null);
+    setDownloadedBytes(0);
 
     try {
       const response = await fetchDirectVideoDownload(
@@ -216,6 +236,7 @@ export function MovieModal({
 
       const chunks: Uint8Array[] = [];
       let received = 0;
+      let lastReportedBytes = 0;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -224,8 +245,12 @@ export function MovieModal({
         received += value.length;
         if (contentLength > 0) {
           setDownloadProgress(Math.round((received / contentLength) * 100));
+        } else if (received - lastReportedBytes >= 256 * 1024) {
+          lastReportedBytes = received;
+          setDownloadedBytes(received);
         }
       }
+      setDownloadedBytes(received);
 
       const blob = new Blob(chunks as BlobPart[], { type: "video/mp4" });
       const url = URL.createObjectURL(blob);
@@ -300,29 +325,24 @@ export function MovieModal({
           <X className="size-4" />
         </button>
 
-        {streamEnabled || offlineBlob ? (
-          <MoviePlayer
-            detailPath={playId}
-            type={displayMovie.subjectType ?? movie.subjectType ?? 1}
-            sea={isSeries ? season : 0}
-            eps={isSeries ? episode : 0}
-            offlineBlob={offlineBlob}
-            isSignedIn={isSignedIn}
-            enforceSignInGate={!offlineBlob}
-            onSignInRequired={() => setAuthOpen(true)}
+        <div className="relative aspect-video w-full bg-black">
+          <Image
+            src={displayMovie.banner ?? movie.banner}
+            alt={displayMovie.title ?? movie.title}
+            fill
+            sizes="(max-width: 768px) 100vw, 1200px"
+            className="object-cover"
+            priority
           />
-        ) : (
-          <div className="relative aspect-video w-full">
-            <Image
-              src={displayMovie.banner ?? movie.banner}
-              alt={displayMovie.title ?? movie.title}
-              fill
-              sizes="768px"
-              className="object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-card to-transparent" />
-          </div>
-        )}
+          <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/10 to-transparent" />
+          <Button
+            onClick={handlePlay}
+            disabled={!streamEnabled && !offlineBlob}
+            className="absolute bottom-5 left-5 z-10"
+          >
+            <Play className="size-4 fill-white" /> Play
+          </Button>
+        </div>
 
         <div className="mx-auto grid max-w-6xl gap-8 px-5 py-8 lg:grid-cols-[minmax(0,1fr)_340px] lg:px-10">
           <section className="space-y-5">
@@ -353,7 +373,7 @@ export function MovieModal({
           )}
 
           <div className="flex flex-wrap items-center gap-3">
-            <Button disabled={!streamEnabled && !offlineBlob}>
+            <Button onClick={handlePlay} disabled={!streamEnabled && !offlineBlob}>
               <Play className="size-4 fill-white" /> Play
             </Button>
             <Button
@@ -375,7 +395,7 @@ export function MovieModal({
               className="flex items-center gap-2 border border-primary/40 hover:border-primary hover:bg-primary/10"
             >
               <Download className="size-4" />
-              <span>{downloading ? `${downloadProgress ?? 0}%` : "Download to device"}</span>
+              <span>{downloading ? downloadStatusLabel : "Download to device"}</span>
             </Button>
             {offlineRecord ? (
               <Button
@@ -416,7 +436,7 @@ export function MovieModal({
                         d="M4 12a8 8 0 8 0 16 8 8 0 0 8-8-16z"
                       />
                     </svg>
-                    <span>{downloadProgress ?? 0}%</span>
+                    <span>{downloadStatusLabel}</span>
                   </>
                 ) : (
                   <>

@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Download, RotateCcw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fetchDirectVideoDownload } from "@/lib/direct-download";
+import { formatDownloadedBytes } from "@/lib/download-format";
 import {
   deleteOfflineQueueItem,
   deleteDownloadedVideo,
@@ -100,7 +101,8 @@ export function DownloadQueueProvider({ children }: { children: React.ReactNode 
     const activeItem: OfflineQueueItem = {
       ...item,
       status: "downloading",
-      progress: 0,
+      progress: null,
+      receivedBytes: 0,
       error: undefined,
     };
 
@@ -123,6 +125,7 @@ export function DownloadQueueProvider({ children }: { children: React.ReactNode 
       const chunks: Uint8Array[] = [];
       let received = 0;
       let lastProgress = 0;
+      let lastReportedBytes = 0;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -136,13 +139,21 @@ export function DownloadQueueProvider({ children }: { children: React.ReactNode 
           const progress = Math.round((received / contentLength) * 100);
           if (progress !== lastProgress) {
             lastProgress = progress;
-            const progressItem = { ...activeItem, progress };
+            const progressItem = { ...activeItem, progress, receivedBytes: received };
             setItems((current) => {
               const next = current.map((entry) => (entry.key === item.key ? progressItem : entry));
               itemsRef.current = next;
               return next;
             });
           }
+        } else if (received - lastReportedBytes >= 256 * 1024) {
+          lastReportedBytes = received;
+          const progressItem = { ...activeItem, receivedBytes: received };
+          setItems((current) => {
+            const next = current.map((entry) => (entry.key === item.key ? progressItem : entry));
+            itemsRef.current = next;
+            return next;
+          });
         }
       }
 
@@ -166,11 +177,11 @@ export function DownloadQueueProvider({ children }: { children: React.ReactNode 
         throw new DOMException("Download cancelled", "AbortError");
       }
 
-      await saveOfflineQueueItem({ ...activeItem, status: "completed", progress: 100 });
+      await saveOfflineQueueItem({ ...activeItem, status: "completed", progress: 100, receivedBytes: received });
       if (cancelledKeysRef.current.has(item.key)) {
         throw new DOMException("Download cancelled", "AbortError");
       }
-      commitItem({ ...activeItem, status: "completed", progress: 100 });
+      commitItem({ ...activeItem, status: "completed", progress: 100, receivedBytes: received });
       window.dispatchEvent(new Event("watchera:downloads-changed"));
     } catch (error) {
       if (cancelledKeysRef.current.has(item.key)) {
@@ -318,7 +329,11 @@ export function DownloadQueueProvider({ children }: { children: React.ReactNode 
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium">{item.title}</p>
                         <p className="mt-1 text-xs text-zinc-400">
-                          {item.status === "downloading" && `Downloading${item.progress === null ? "…" : ` · ${item.progress}%`}`}
+                          {item.status === "downloading" && (item.progress !== null
+                            ? `Downloading · ${item.progress}%`
+                            : item.receivedBytes
+                              ? `Downloading · ${formatDownloadedBytes(item.receivedBytes)}`
+                              : "Downloading…")}
                           {item.status === "queued" && "Queued"}
                           {item.status === "completed" && "Saved offline"}
                           {item.status === "failed" && (item.error || "Download failed")}
