@@ -11,14 +11,22 @@ export async function fetchDirectVideoDownload(
     sea: String(sea),
     eps: String(eps),
   });
-  const response = await fetch(`/api/download?${params.toString()}`, {
+  const lookup = await fetch(`/api/download?${params.toString()}`, {
     signal,
     cache: "no-store",
   });
-  if (!response.ok) {
-    const body = await response.clone().json().catch(() => null) as { error?: string } | null;
-    throw new Error(body?.error ?? `Download failed: ${response.status} ${response.statusText}`);
+  const source = await lookup.json().catch(() => null) as { url?: string; error?: string } | null;
+  if (!lookup.ok || !source?.url) {
+    throw new Error(source?.error ?? `Could not resolve download source (${lookup.status})`);
   }
 
+  const response = await fetch(source.url, {
+    signal,
+    cache: "no-store",
+    mode: "cors",
+  });
+  if (!response.ok) {
+    throw new Error(`Download failed: ${response.status} ${response.statusText}`);
+  }
   return response;
 }
